@@ -633,6 +633,10 @@
             if (!AudioCtx) return;
 
             const connect = () => {
+                // 僅針對本機 blob: 音訊串接 Web Audio MediaElementSource，避免遠端 Hugging Face 音檔因 CORS 被瀏覽器靜音
+                const src = audioEl.currentSrc || audioEl.src || '';
+                if (!src.startsWith('blob:')) return;
+
                 try {
                     if (!this.audioCtx) {
                         this.audioCtx = new AudioCtx();
@@ -651,7 +655,7 @@
                         this.connectedAudioEls.add(audioEl);
                     }
                 } catch {
-                    // 遠端音檔若受 CORS 限制則維持動態模擬律動
+                    // 若瀏覽器不允許則維持動態模擬律動
                 }
             };
 

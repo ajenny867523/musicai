@@ -47,7 +47,8 @@
         lyricsInput: document.getElementById('lyricsInput'),
         lyricHealthBadge: document.getElementById('lyricHealthBadge'),
         lyricStatsBar: document.getElementById('lyricStatsBar'),
-        tagInsertBtns: Array.from(document.querySelectorAll('.tag-insert-btn')),
+        tagInsertBtns: Array.from(document.querySelectorAll('.tag-insert-btn[data-tag]')),
+        btnCompactLyrics: document.getElementById('btnCompactLyrics'),
         seedInput: document.getElementById('seedInput'),
         btnRandomSeed: document.getElementById('btnRandomSeed'),
         btnGenerateSong: document.getElementById('btnGenerateSong'),
@@ -226,6 +227,48 @@
             updateLyricAnalysis();
         });
     });
+
+    function compactLyricsForFreeGpu(rawLyrics, maxLines = 4) {
+        const lines = rawLyrics.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        let sectionTag = '[Chorus]';
+        const content = [];
+        let preferChorus = false;
+
+        for (const line of lines) {
+            if (/^\[.+\]$/.test(line)) {
+                if (/chorus/i.test(line)) {
+                    sectionTag = line;
+                    preferChorus = true;
+                    content.length = 0;
+                } else if (!preferChorus && content.length === 0) {
+                    sectionTag = line;
+                } else if (content.length > 0) {
+                    break;
+                }
+                continue;
+            }
+            if (content.length < maxLines) {
+                content.push(line);
+            }
+        }
+
+        if (!content.length) {
+            return '[Chorus]\nStay awake, the night is ours\nWe can dance beneath the stars\nHold this moment, hold it tight\nWe are sparks inside the night';
+        }
+        return [sectionTag, ...content].join('\n');
+    }
+
+    if (elements.btnCompactLyrics) {
+        elements.btnCompactLyrics.addEventListener('click', () => {
+            elements.lyricsInput.value = compactLyricsForFreeGpu(elements.lyricsInput.value, 4);
+            const offRadio = document.querySelector('input[name="planningMode"][value="off"]');
+            const fastRadio = document.querySelector('input[name="renderQuality"][value="16"]');
+            if (offRadio) offRadio.checked = true;
+            if (fastRadio) fastRadio.checked = true;
+            updateLyricAnalysis();
+            showToast('已精簡為 4 行歌詞並切換「無樂譜＋16 步」免費 GPU 安全模式', 'teal');
+        });
+    }
 
     elements.btnRandomSeed.addEventListener('click', () => {
         elements.seedInput.value = String(Math.floor(Math.random() * 999999) + 1);
@@ -454,6 +497,23 @@
         }
     });
 
+    function formatErrorMessage(err) {
+        if (!err) return '';
+        if (typeof err === 'string') return err;
+        return String(err.message || err.title || err);
+    }
+
+    async function callYue2Generate(client, style, lyrics, planningMode, renderQuality, seed) {
+        const result = await client.predict('/generate_song', [
+            style,
+            lyrics,
+            planningMode,
+            renderQuality,
+            seed
+        ]);
+        return result?.data || [];
+    }
+
     elements.btnGenerateSong.addEventListener('click', async () => {
         const style = elements.styleInput.value.trim();
         const lyrics = elements.lyricsInput.value.trim();
@@ -462,7 +522,7 @@
             return;
         }
 
-        const planningMode = document.querySelector('input[name="planningMode"]:checked')?.value || 'full';
+        const planningMode = document.querySelector('input[name="planningMode"]:checked')?.value || 'off';
         const renderQuality = Number(document.querySelector('input[name="renderQuality"]:checked')?.value || 16);
         const seed = Number(elements.seedInput.value) || 42;
 
@@ -472,29 +532,53 @@
         try {
             const client = await getGradioClient();
             elements.statusText.textContent = '✨ 已進入 ZeroGPU 動態排程，正在渲染人聲與配器伴奏...';
-            const result = await client.predict('/generate_song', [
-                style,
-                lyrics,
-                planningMode,
-                renderQuality,
-                seed
-            ]);
-            const [mp3Data, flacData, scoreData, tookText] = result.data || [];
+
+            let data;
+            let usedAutoCompact = false;
+
+            try {
+                data = await callYue2Generate(client, style, lyrics, planningMode, renderQuality, seed);
+            } catch (firstErr) {
+                const msg = formatErrorMessage(firstErr);
+                const isDurationLimit = /gpu duration|maximum allowed/i.test(msg);
+                if (!isDurationLimit) throw firstErr;
+
+                // 超過免費 ZeroGPU 單次秒數上限時，自動降階為「無樂譜＋16 步＋精簡歌詞」重試
+                usedAutoCompact = true;
+                const lineCount = lyrics.split(/\r?\n/).filter((l) => l.trim() && !/^\[.+\]$/.test(l.trim())).length;
+                const retryLyrics = compactLyricsForFreeGpu(lyrics, lineCount > 4 ? 4 : 2);
+                elements.statusText.textContent = '⚡ 原設定超過免費 ZeroGPU 秒數上限，已自動改用「精簡快速直出」重新生成中...';
+                showToast('偵測到超過免費 GPU 秒數上限，自動切換精簡模式重試中...', 'teal');
+                data = await callYue2Generate(client, style, retryLyrics, 'off', 16, seed);
+            }
+
+            const [mp3Data, flacData, scoreData, tookText] = data || [];
             const mp3Url = typeof mp3Data === 'string' ? mp3Data : mp3Data?.url;
             const flacUrl = typeof flacData === 'string' ? flacData : flacData?.url;
 
             if (scoreData) elements.abcScoreBox.textContent = scoreData;
             if (mp3Url) {
                 const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
-                showLoadedAudio(mp3Url, flacUrl, tookText || `⚡ YuE2-3B 生成完成（${elapsed} 秒）`, 'mp3');
+                const suffix = usedAutoCompact ? ' · 免費 GPU 精簡模式' : '';
+                showLoadedAudio(mp3Url, flacUrl, tookText || `⚡ YuE2-3B 生成完成（${elapsed} 秒${suffix}）`, 'mp3');
                 elements.audioPlayer.play().catch(() => {});
-                showToast('歌曲生成完成！', 'teal');
+                showToast('🎉 YuE2-3B 真實歌曲生成完成！', 'teal');
             } else {
                 throw new Error('未取得雲端音訊網址');
             }
-        } catch {
-            loadDemoSynthTrack('⚡ 雲端排程忙碌，已自動切換本機合成試聽');
-            showToast('雲端 Space 暫時無法連線，已自動切換本機合成試聽模式');
+        } catch (error) {
+            const msg = formatErrorMessage(error);
+            console.error('[AI Music Studio] YuE2-3B 呼叫失敗：', error);
+
+            let reasonTip = '雲端 Space 暫時無法連線';
+            if (/gpu duration|maximum allowed/i.test(msg)) {
+                reasonTip = '免費 ZeroGPU 單次秒數上限不足（建議縮短為 2～4 行或改用 Hugging Face PRO）';
+            } else if (/quota|exceeded/i.test(msg)) {
+                reasonTip = '今日免費 ZeroGPU 配額已用完';
+            }
+
+            loadDemoSynthTrack(`🎹 ${reasonTip}，已切換本機合成試聽`);
+            showToast(`${reasonTip}，已自動切換本機合成試聽`);
         } finally {
             setBusyStatus(false);
         }

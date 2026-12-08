@@ -226,22 +226,14 @@
                                 <button type="button" class="tag-insert-btn" data-tag="[Chorus]">[Chorus]</button>
                                 <button type="button" class="tag-insert-btn" data-tag="[Bridge]">[Bridge]</button>
                                 <button type="button" class="tag-insert-btn" data-tag="[Outro]">[Outro]</button>
+                                <button type="button" class="tag-insert-btn" id="btnCompactLyrics" title="精簡為 4 行以符合免費 ZeroGPU 秒數上限">⚡ 精簡 4 行（免費 GPU）</button>
                             </div>
 
-                            <textarea id="lyricsInput" rows="11" placeholder="請填寫含段落標記的歌詞：&#10;[Verse]&#10;City windows turn to gold...&#10;&#10;[Chorus]&#10;Stay awake, the night is ours...">[Verse]
-City windows turn to gold
-Every streetlight has a story
-We are brave and we are bold
-Running toward the morning glory
-
-[Chorus]
+                            <textarea id="lyricsInput" rows="8" placeholder="請填寫含段落標記的歌詞（免費 ZeroGPU 建議先用 4 行以內）：&#10;[Chorus]&#10;Stay awake, the night is ours...">[Chorus]
 Stay awake, the night is ours
 We can dance beneath the stars
 Hold this moment, hold it tight
-We are sparks inside the night
-
-[Outro]
-Inside the night</textarea>
+We are sparks inside the night</textarea>
                             <div class="lyric-stats-bar" id="lyricStatsBar"></div>
                         </div>
 
@@ -251,16 +243,16 @@ Inside the night</textarea>
                                 <label>🎼 樂譜規劃 (Planning)</label>
                                 <div class="radio-pill-group">
                                     <label class="radio-pill">
-                                        <input type="radio" name="planningMode" value="full" checked>
-                                        <span>旋律＋和弦</span>
+                                        <input type="radio" name="planningMode" value="off" checked>
+                                        <span>無樂譜（最省 GPU）</span>
                                     </label>
                                     <label class="radio-pill">
                                         <input type="radio" name="planningMode" value="melody">
                                         <span>純旋律</span>
                                     </label>
                                     <label class="radio-pill">
-                                        <input type="radio" name="planningMode" value="off">
-                                        <span>無樂譜</span>
+                                        <input type="radio" name="planningMode" value="full">
+                                        <span>旋律＋和弦</span>
                                     </label>
                                 </div>
                             </div>
@@ -319,9 +311,9 @@ Inside the night</textarea>
                                 <div class="empty-sub">播放音訊時，上方 3D 聲波舞台與下方同步歌詞會即時連動</div>
                             </div>
 
-                            <!-- 實際音訊播放器 -->
+                            <!-- 實際音訊播放器（不強制 crossorigin 以避免遠端 Hugging Face 音檔遭 CORS 靜音） -->
                             <div class="active-player hidden" id="activePlayerBox">
-                                <audio id="audioPlayer" controls crossorigin="anonymous"></audio>
+                                <audio id="audioPlayer" controls></audio>
                                 <div class="audio-meta">
                                     <span id="tookBadge" class="took-badge">⚡ 生成完成</span>
                                     <span id="humanizeTelemetry" class="telemetry-chip">Jitter ±4 ticks · Vel ±12</span>
