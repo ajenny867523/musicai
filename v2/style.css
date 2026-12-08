@@ -445,6 +445,7 @@ body {
 
 textarea,
 input[type="text"],
+input[type="password"],
 input[type="number"],
 input[type="file"],
 select {
@@ -808,6 +809,24 @@ input[type="range"] {
 .btn-icon-only:hover {
     border-color: var(--accent-amber);
     color: var(--accent-amber);
+}
+
+/* 雲端 AI 引擎切換列 */
+.engine-bar {
+    margin-bottom: 18px;
+    padding: 14px 16px 4px;
+    border-radius: var(--radius-md);
+    background: rgba(20, 184, 166, 0.06);
+    border: 1px solid var(--border-teal);
+}
+
+.engine-bar .form-group {
+    margin-bottom: 12px;
+}
+
+.engine-bar label {
+    font-size: 0.8rem;
+    color: #5eead4;
 }
 
 /* ==========================================================================

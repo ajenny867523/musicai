@@ -49,6 +49,8 @@
         lyricStatsBar: document.getElementById('lyricStatsBar'),
         tagInsertBtns: Array.from(document.querySelectorAll('.tag-insert-btn[data-tag]')),
         btnCompactLyrics: document.getElementById('btnCompactLyrics'),
+        cloudEngineSelect: document.getElementById('cloudEngineSelect'),
+        hfTokenInput: document.getElementById('hfTokenInput'),
         seedInput: document.getElementById('seedInput'),
         btnRandomSeed: document.getElementById('btnRandomSeed'),
         btnGenerateSong: document.getElementById('btnGenerateSong'),
@@ -86,6 +88,7 @@
 
     let currentObjectUrl = null;
     let coverObjectUrl = null;
+    let hlsInstance = null;
     let syncedEntries = [];
     const abcPlayer = new AbcSynthPlayer();
     const visualizer = new StudioAudioVisualizer(
@@ -387,11 +390,26 @@
     function showLoadedAudio(mp3Url, flacUrl, labelText, downloadExt = 'mp3') {
         elements.emptyAudioState.classList.add('hidden');
         elements.activePlayerBox.classList.remove('hidden');
-        elements.audioPlayer.src = mp3Url;
-        elements.audioPlayer.load();
+
+        if (hlsInstance) {
+            hlsInstance.destroy();
+            hlsInstance = null;
+        }
+
+        const isHlsStream = typeof mp3Url === 'string' && mp3Url.includes('.m3u8');
+        if (isHlsStream && window.Hls && window.Hls.isSupported()) {
+            hlsInstance = new window.Hls();
+            hlsInstance.loadSource(mp3Url);
+            hlsInstance.attachMedia(elements.audioPlayer);
+        } else {
+            elements.audioPlayer.src = mp3Url;
+            elements.audioPlayer.load();
+        }
+
         elements.tookBadge.textContent = labelText;
         elements.btnDownloadMp3.href = mp3Url;
-        elements.btnDownloadMp3.download = `ai-music-studio.${downloadExt}`;
+        elements.btnDownloadMp3.download = isHlsStream ? 'ai-music-stream.m3u8' : `ai-music-studio.${downloadExt}`;
+        elements.btnDownloadMp3.textContent = isHlsStream ? '🔗 開啟串流音檔' : `📥 下載 ${downloadExt.toUpperCase()}`;
         elements.btnDownloadFlac.href = flacUrl || mp3Url;
         elements.btnDownloadFlac.download = `ai-music-studio-master.${flacUrl ? 'flac' : downloadExt}`;
         renderSyncedLyrics();
@@ -441,12 +459,180 @@
         if (spinner) spinner.classList.toggle('hidden', !busy);
     }
 
-    async function getGradioClient() {
+    async function getGradioClient(hfToken = '') {
+        const mod = await import('https://cdn.jsdelivr.net/npm/@gradio/client/dist/index.min.js');
+        if (hfToken) {
+            return mod.Client.connect(TARGET_SPACE, { hf_token: hfToken });
+        }
         if (!clientInstance) {
-            const mod = await import('https://cdn.jsdelivr.net/npm/@gradio/client/dist/index.min.js');
             clientInstance = await mod.Client.connect(TARGET_SPACE);
         }
         return clientInstance;
+    }
+
+    function buildAuthHeaders(hfToken) {
+        const headers = { 'Content-Type': 'application/json' };
+        if (hfToken) headers.Authorization = `Bearer ${hfToken}`;
+        return headers;
+    }
+
+    function extractAudioUrlFromPayload(payload, baseHost) {
+        if (!payload) return null;
+        if (typeof payload === 'string') {
+            if (/\.(mp3|wav|flac|ogg|m3u8)(\?|$)/i.test(payload) || payload.startsWith('http')) {
+                return payload;
+            }
+            return null;
+        }
+        if (Array.isArray(payload)) {
+            for (const item of payload) {
+                const found = extractAudioUrlFromPayload(item, baseHost);
+                if (found) return found;
+            }
+            return null;
+        }
+        if (typeof payload === 'object') {
+            if (typeof payload.url === 'string' && payload.url) return payload.url;
+            if (typeof payload.path === 'string' && /\.(mp3|wav|flac|ogg|m3u8)$/i.test(payload.path)) {
+                return `${baseHost}/gradio_api/file=${payload.path}`;
+            }
+            for (const val of Object.values(payload)) {
+                const found = extractAudioUrlFromPayload(val, baseHost);
+                if (found) return found;
+            }
+        }
+        return null;
+    }
+
+    async function runGradio5Queue(host, fnIndex, data, hfToken = '') {
+        const sessionHash = `s${Math.random().toString(36).slice(2, 11)}`;
+        const joinRes = await fetch(`${host}/gradio_api/queue/join`, {
+            method: 'POST',
+            headers: buildAuthHeaders(hfToken),
+            body: JSON.stringify({ data, fn_index: fnIndex, session_hash: sessionHash })
+        });
+        if (!joinRes.ok) {
+            throw new Error(`排隊失敗 (${joinRes.status})`);
+        }
+
+        const sseHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
+        const sseRes = await fetch(`${host}/gradio_api/queue/data?session_hash=${sessionHash}`, {
+            headers: sseHeaders
+        });
+        if (!sseRes.ok) {
+            throw new Error(`無法讀取生成進度 (${sseRes.status})`);
+        }
+
+        const sseText = await sseRes.text();
+        const lines = sseText.split(/\r?\n/);
+        let completedMsg = null;
+
+        for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr || jsonStr === 'null') continue;
+            try {
+                const parsed = JSON.parse(jsonStr);
+                if (parsed.msg === 'process_completed') {
+                    completedMsg = parsed;
+                }
+            } catch {
+                // 略過非 JSON 行
+            }
+        }
+
+        if (!completedMsg) {
+            throw new Error('雲端串流未回傳完成結果');
+        }
+        if (!completedMsg.success) {
+            const errDetail = completedMsg.output?.error || completedMsg.title || '雲端生成失敗';
+            throw new Error(String(errDetail));
+        }
+        return completedMsg.output?.data || [];
+    }
+
+    // 引擎 A：ACE-Step v1.5（真實人聲演唱＋歌詞＋BPM＋調性）
+    async function callAceStepV15({ style, lyrics, bpm, keyName, seed, hfToken }) {
+        const host = 'https://ace-music-ace-step-v1-5.hf.space';
+        const cfgRes = await fetch(`${host}/gradio_api/config`);
+        const cfg = cfgRes.ok ? await cfgRes.json() : await fetch(`${host}/config`).then((r) => r.json());
+        const fnIndex = (cfg.dependencies || []).findIndex((d) => d.api_name === 'generation_wrapper');
+        if (fnIndex < 0) throw new Error('找不到 ACE-Step v1.5 生成端點');
+
+        const compMap = new Map((cfg.components || []).map((c) => [c.id, c]));
+        const dep = cfg.dependencies[fnIndex];
+        const data = dep.inputs.map((id) => compMap.get(id)?.props?.value ?? null);
+        const setByLabel = (label, value) => {
+            const idx = dep.inputs.findIndex((id) => compMap.get(id)?.props?.label === label);
+            if (idx >= 0) data[idx] = value;
+        };
+
+        setByLabel('Prompt', style);
+        setByLabel('Lyrics', lyrics);
+        setByLabel('BPM (optional)', bpm);
+        setByLabel('Key Signature (optional)', keyName || '');
+        setByLabel('Random Seed', false);
+        setByLabel('Seed', String(seed));
+        setByLabel('Audio Duration (seconds)', 25);
+        setByLabel('batch size', 1);
+
+        const output = await runGradio5Queue(host, fnIndex, data, hfToken);
+        const audioUrl = extractAudioUrlFromPayload(output, host);
+        if (!audioUrl) throw new Error('ACE-Step v1.5 未回傳音訊網址');
+        return { audioUrl, flacUrl: null, ext: 'mp3', engineName: 'ACE-Step v1.5 真實人聲' };
+    }
+
+    // 引擎 B：MusicGen Streaming（超快 10～15 秒免費雲端 AI 音樂，實測免登入可用）
+    async function callMusicGenStreaming({ style, seed, hfToken }) {
+        const host = 'https://sanchit-gandhi-musicgen-streaming.hf.space';
+        const safeSeed = (Math.abs(Number(seed) || 5) % 10) + 1;
+        const output = await runGradio5Queue(host, 3, [style, 15, 1.5, safeSeed], hfToken);
+        const audioUrl = extractAudioUrlFromPayload(output, host);
+        if (!audioUrl) throw new Error('MusicGen 未回傳音訊網址');
+        return { audioUrl, flacUrl: null, ext: 'm3u8', engineName: 'MusicGen 雲端極速 AI' };
+    }
+
+    // 引擎 C：MusicLM CPU 雲端（免 ZeroGPU 配額限制，直接回傳真實 WAV 檔）
+    async function callMusicLmCpu({ style, hfToken }) {
+        const host = 'https://sunilgopal-musiclm.hf.space';
+        const res = await fetch(`${host}/call/predict`, {
+            method: 'POST',
+            headers: buildAuthHeaders(hfToken),
+            body: JSON.stringify({ data: [style, 8] })
+        });
+        const joined = await res.json();
+        if (!joined.event_id) throw new Error('MusicLM 雲端排程失敗');
+
+        const sseHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
+        const sseText = await fetch(`${host}/call/predict/${joined.event_id}`, { headers: sseHeaders }).then((r) => r.text());
+        const completeIdx = sseText.lastIndexOf('event: complete');
+        if (completeIdx < 0) throw new Error('MusicLM CPU 推論未完成');
+
+        const after = sseText.slice(completeIdx);
+        const dataLine = after.split(/\r?\n/).find((l) => l.startsWith('data:'));
+        if (!dataLine) throw new Error('MusicLM 未回傳音訊資料');
+        const payload = JSON.parse(dataLine.slice(5).trim());
+        const audioUrl = extractAudioUrlFromPayload(payload, host);
+        if (!audioUrl) throw new Error('MusicLM 未回傳 WAV 連結');
+        return { audioUrl, flacUrl: null, ext: 'wav', engineName: 'MusicLM CPU 免配額雲端 AI' };
+    }
+
+    // 引擎 D：原版 YuE2-3B（需較高 ZeroGPU 配額或 Hugging Face PRO）
+    async function callYue2Engine({ style, lyrics, planningMode, renderQuality, seed, hfToken }) {
+        const client = await getGradioClient(hfToken);
+        const result = await client.predict('/generate_song', [
+            style,
+            lyrics,
+            planningMode,
+            renderQuality,
+            seed
+        ]);
+        const [mp3Data, flacData, scoreData] = result?.data || [];
+        const audioUrl = typeof mp3Data === 'string' ? mp3Data : mp3Data?.url;
+        const flacUrl = typeof flacData === 'string' ? flacData : flacData?.url;
+        if (scoreData) elements.abcScoreBox.textContent = scoreData;
+        if (!audioUrl) throw new Error('YuE2-3B 未回傳音訊網址');
+        return { audioUrl, flacUrl, ext: 'mp3', engineName: 'YuE2-3B 原版大模型' };
     }
 
     elements.btnWriteLyrics.addEventListener('click', async () => {
@@ -503,17 +689,6 @@
         return String(err.message || err.title || err);
     }
 
-    async function callYue2Generate(client, style, lyrics, planningMode, renderQuality, seed) {
-        const result = await client.predict('/generate_song', [
-            style,
-            lyrics,
-            planningMode,
-            renderQuality,
-            seed
-        ]);
-        return result?.data || [];
-    }
-
     elements.btnGenerateSong.addEventListener('click', async () => {
         const style = elements.styleInput.value.trim();
         const lyrics = elements.lyricsInput.value.trim();
@@ -525,60 +700,74 @@
         const planningMode = document.querySelector('input[name="planningMode"]:checked')?.value || 'off';
         const renderQuality = Number(document.querySelector('input[name="renderQuality"]:checked')?.value || 16);
         const seed = Number(elements.seedInput.value) || 42;
+        const bpm = Number(elements.bpmRange.value) || 112;
+        const keyName = elements.keySelect.value || 'D Major';
+        const selectedEngine = elements.cloudEngineSelect?.value || 'auto';
+        const hfToken = elements.hfTokenInput?.value.trim() || '';
 
-        setBusyStatus(true, `正在連接 ${TARGET_SPACE} 進行 YuE2-3B 音訊推論...`);
+        const payload = { style, lyrics, bpm, keyName, planningMode, renderQuality, seed, hfToken };
+        const engineMap = {
+            acestep: { label: '🎤 ACE-Step v1.5（真實人聲演唱）', run: () => callAceStepV15(payload) },
+            musicgen: { label: '🎹 MusicGen 雲端極速引擎（約 15 秒）', run: () => callMusicGenStreaming(payload) },
+            musiclm: { label: '♾️ MusicLM CPU 免配額雲端引擎（約 40～60 秒）', run: () => callMusicLmCpu(payload) },
+            yue2: { label: '🔥 YuE2-3B 原版大模型', run: () => callYue2Engine(payload) }
+        };
+
+        const queueOrder = selectedEngine === 'auto'
+            ? ['acestep', 'musicgen', 'musiclm']
+            : [selectedEngine];
+
+        setBusyStatus(true, `正在連線至 ${engineMap[queueOrder[0]].label}...`);
         const startedAt = performance.now();
+        let lastError = null;
+        let successResult = null;
 
         try {
-            const client = await getGradioClient();
-            elements.statusText.textContent = '✨ 已進入 ZeroGPU 動態排程，正在渲染人聲與配器伴奏...';
+            for (let i = 0; i < queueOrder.length; i += 1) {
+                const key = queueOrder[i];
+                const runner = engineMap[key];
+                elements.statusText.textContent = i === 0
+                    ? `✨ 正在透過 ${runner.label} 生成真實 AI 音樂...`
+                    : `⚡ 上一個引擎額度受限，已自動切換至 ${runner.label} 生成中...`;
 
-            let data;
-            let usedAutoCompact = false;
-
-            try {
-                data = await callYue2Generate(client, style, lyrics, planningMode, renderQuality, seed);
-            } catch (firstErr) {
-                const msg = formatErrorMessage(firstErr);
-                const isDurationLimit = /gpu duration|maximum allowed/i.test(msg);
-                if (!isDurationLimit) throw firstErr;
-
-                // 超過免費 ZeroGPU 單次秒數上限時，自動降階為「無樂譜＋16 步＋精簡歌詞」重試
-                usedAutoCompact = true;
-                const lineCount = lyrics.split(/\r?\n/).filter((l) => l.trim() && !/^\[.+\]$/.test(l.trim())).length;
-                const retryLyrics = compactLyricsForFreeGpu(lyrics, lineCount > 4 ? 4 : 2);
-                elements.statusText.textContent = '⚡ 原設定超過免費 ZeroGPU 秒數上限，已自動改用「精簡快速直出」重新生成中...';
-                showToast('偵測到超過免費 GPU 秒數上限，自動切換精簡模式重試中...', 'teal');
-                data = await callYue2Generate(client, style, retryLyrics, 'off', 16, seed);
+                try {
+                    successResult = await runner.run();
+                    break;
+                } catch (err) {
+                    lastError = err;
+                    console.warn(`[AI Music Studio] ${key} 引擎失敗：`, err);
+                    if (i < queueOrder.length - 1) {
+                        showToast(`${key.toUpperCase()} 暫時忙碌或配額受限，自動切換下一個免費雲端引擎...`);
+                    }
+                }
             }
 
-            const [mp3Data, flacData, scoreData, tookText] = data || [];
-            const mp3Url = typeof mp3Data === 'string' ? mp3Data : mp3Data?.url;
-            const flacUrl = typeof flacData === 'string' ? flacData : flacData?.url;
-
-            if (scoreData) elements.abcScoreBox.textContent = scoreData;
-            if (mp3Url) {
+            if (successResult?.audioUrl) {
                 const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
-                const suffix = usedAutoCompact ? ' · 免費 GPU 精簡模式' : '';
-                showLoadedAudio(mp3Url, flacUrl, tookText || `⚡ YuE2-3B 生成完成（${elapsed} 秒${suffix}）`, 'mp3');
+                showLoadedAudio(
+                    successResult.audioUrl,
+                    successResult.flacUrl,
+                    `⚡ ${successResult.engineName} 生成完成（${elapsed} 秒）`,
+                    successResult.ext
+                );
                 elements.audioPlayer.play().catch(() => {});
-                showToast('🎉 YuE2-3B 真實歌曲生成完成！', 'teal');
+                showToast(`🎉 ${successResult.engineName} 生成完成！`, 'teal');
             } else {
-                throw new Error('未取得雲端音訊網址');
+                throw lastError || new Error('所有雲端引擎暫時無法連線');
             }
         } catch (error) {
             const msg = formatErrorMessage(error);
-            console.error('[AI Music Studio] YuE2-3B 呼叫失敗：', error);
+            console.error('[AI Music Studio] 雲端 AI 生成失敗：', error);
 
-            let reasonTip = '雲端 Space 暫時無法連線';
+            let reasonTip = '雲端引擎暫時無法連線';
             if (/gpu duration|maximum allowed/i.test(msg)) {
-                reasonTip = '免費 ZeroGPU 單次秒數上限不足（建議縮短為 2～4 行或改用 Hugging Face PRO）';
+                reasonTip = '該模型超出免費 ZeroGPU 秒數上限（建議改用「智慧自動」或「MusicLM CPU」）';
             } else if (/quota|exceeded/i.test(msg)) {
-                reasonTip = '今日免費 ZeroGPU 配額已用完';
+                reasonTip = '免費 ZeroGPU 配額已滿（建議選「MusicLM CPU 免配額」或填入免費 HF Token）';
             }
 
-            loadDemoSynthTrack(`🎹 ${reasonTip}，已切換本機合成試聽`);
-            showToast(`${reasonTip}，已自動切換本機合成試聽`);
+            loadDemoSynthTrack(`🎹 ${reasonTip}，已先切換本機合成試聽`);
+            showToast(`${reasonTip}，已先切換本機合成試聽`);
         } finally {
             setBusyStatus(false);
         }

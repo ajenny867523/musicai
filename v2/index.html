@@ -280,6 +280,26 @@ We are sparks inside the night</textarea>
                             </div>
                         </div>
 
+                        <!-- 雲端 AI 音樂引擎切換與多引擎自動備援 -->
+                        <div class="engine-bar">
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label for="cloudEngineSelect">☁️ 雲端 AI 生成引擎（自動備援確保成功）</label>
+                                    <select id="cloudEngineSelect">
+                                        <option value="auto" selected>⚡ 智慧自動（ACE-Step 人聲 → MusicGen → 免配額 MusicLM）</option>
+                                        <option value="acestep">🎤 ACE-Step v1.5（真實人聲演唱＋BPM／調性）</option>
+                                        <option value="musicgen">🎹 MusicGen 雲端極速（約 15 秒 · 免費實測可用）</option>
+                                        <option value="musiclm">♾️ MusicLM CPU 雲端（免 GPU 配額 · 真實 WAV 檔）</option>
+                                        <option value="yue2">🔥 YuE2-3B（原版模型 · 需較高 ZeroGPU / PRO 額度）</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="hfTokenInput">🔑 免費 HF Token（選填，僅留於瀏覽器記憶體）</label>
+                                    <input type="password" id="hfTokenInput" placeholder="選填 hf_... 可提升免費 ZeroGPU 額度至 300 秒" autocomplete="off">
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- 觸發按鈕群組 -->
                         <div class="action-stack">
                             <button type="button" id="btnGenerateSong" class="btn btn-primary btn-generate">
@@ -287,7 +307,7 @@ We are sparks inside the night</textarea>
                                 <span class="spinner hidden" aria-hidden="true"></span>
                             </button>
                             <button type="button" id="btnDemoPreview" class="btn btn-outline btn-demo">
-                                🎹 即時合成示範曲（測試 3D 聲波、同步歌詞與 MIDI 匯出）
+                                🎹 即時合成示範曲（免等雲端，立測 3D 聲波、同步歌詞與 MIDI）
                             </button>
                         </div>
                     </div>
@@ -490,8 +510,8 @@ K:D
                         </div>
                         <div class="tech-box">
                             <div class="tech-icon" aria-hidden="true">⚡</div>
-                            <h3>雙模式音訊引擎</h3>
-                            <p>支援透過 <code>@gradio/client</code> 連接 Hugging Face Spaces，亦內建本機 Web Audio API 合成試聽模式。</p>
+                            <h3>多引擎雲端音訊架構</h3>
+                            <p>支援 ACE-Step v1.5、MusicGen、MusicLM CPU 與 YuE2-3B 自動備援，亦內建本機 Web Audio API 合成試聽模式。</p>
                         </div>
                     </div>
                 </div>
@@ -504,7 +524,7 @@ K:D
         <footer class="studio-footer">
             <p>
                 <strong>AI Music Studio (v2 · 3 Skills Enhanced)</strong> · 個人 Web App 強化實作 · 模型權重遵循 CC BY-NC 4.0 授權規範<br>
-                Powered by YuE2-3B, SheetSage2, Qwen3, Hugging Face Spaces &amp; Open-Source GitHub Agent Skills ·
+                Powered by ACE-Step, MusicGen, MusicLM, YuE2-3B, Hugging Face Spaces &amp; Open-Source GitHub Agent Skills ·
                 <a href="../index.html" class="repo-link">← 查看原版作品 (v1)</a>
             </p>
         </footer>
@@ -513,7 +533,8 @@ K:D
     <!-- 非阻塞式 Toast 提示容器（pbakaus/impeccable UX 規範） -->
     <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-    <!-- 使用標準 script 標籤載入，確保本機雙擊開啟 (file://) 與線上網址皆可正常執行 -->
+    <!-- HLS 串流播放支援（供 MusicGen Streaming 於 Chrome / Edge 播放）與標準腳本載入 -->
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
     <script src="skills-enhancements.js"></script>
     <script src="script.js"></script>
 </body>
